@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kitchen Co-op: two players, one page</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10121b; color: #8c94b0; font: 14px system-ui, sans-serif; }
+  .row { display: flex; gap: 12px; height: calc(100% - 12px); padding: 0 12px 12px; box-sizing: border-box; }
+  .player { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 0 6px; }
+  .bar span { flex: 1; }
+  button { background: #2e3348; color: #d6dbef; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
+  button:hover { background: #3c4360; }
+  iframe { flex: 1; width: 100%; border: 1px solid #2e3348; border-radius: 10px; background: #10121b; }
+</style>
+</head>
+<body>
+  <!-- Copy next to the WebGL build's index.html. Each frame gets ?p=, so each is its own player
+       (iframes on one page share sessionStorage otherwise). "Reload" is a page reload (rejoin),
+       "Close" drops the player until "Open" (the host's bot cooks for them meanwhile). -->
+  <div class="row">
+    <div class="player">
+      <div class="bar"><span>Player A (host)</span>
+        <button onclick="reload('a')">Reload</button><button onclick="toggle('a')" id="t-a">Close</button></div>
+      <iframe id="f-a" src="index.html?p=a" allow="clipboard-write"></iframe>
+    </div>
+    <div class="player">
+      <div class="bar"><span>Player B</span>
+        <button onclick="reload('b')">Reload</button><button onclick="toggle('b')" id="t-b">Close</button></div>
+      <iframe id="f-b" src="index.html?p=b" allow="clipboard-write"></iframe>
+    </div>
+  </div>
+<script>
+  // Keeps each frame's own URL (with ?room=CODE once it is in a room) across Reload and Open.
+  var saved = {};
+  function frame(id) { return document.getElementById("f-" + id); }
+  function current(id) {
+    try { return frame(id).contentWindow.location.href; } catch (e) { return frame(id).src; }
+  }
+  function stamp(what) { console.log("[Tools] " + new Date().toISOString().substr(11, 12) + " UTC: " + what); }
+  function reload(id) { stamp("reload " + id); frame(id).src = current(id); }
+  function toggle(id) {
+    var f = frame(id), t = document.getElementById("t-" + id);
+    if (t.textContent === "Close") {
+      saved[id] = current(id);
+      stamp("close " + id);
+      f.src = "about:blank";
+      t.textContent = "Open";
+    } else {
+      stamp("open " + id);
+      f.src = saved[id] || ("index.html?p=" + id);
+      t.textContent = "Close";
+    }
+  }
+</script>
+</body>
+</html>

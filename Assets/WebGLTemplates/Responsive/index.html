@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>{{{ PRODUCT_NAME }}}</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #10121b; }
+    #unity-canvas { display: block; width: 100%; height: 100%; background: #10121b; outline: none; }
+    #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+               color: #8c94b0; font: 16px system-ui, sans-serif; gap: 14px; }
+    #bar { width: 220px; height: 6px; border-radius: 3px; background: #2e3348; overflow: hidden; }
+    #fill { width: 0; height: 100%; background: #5470ff; transition: width .2s; }
+    #error { color: #f06070; max-width: 80%; text-align: center; }
+  </style>
+</head>
+<body>
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+  <div id="loading"><div>Loading Kitchen Co-op...</div><div id="bar"><div id="fill"></div></div><div id="error"></div></div>
+  <script src="Build/{{{ LOADER_FILENAME }}}"></script>
+  <script>
+    var canvas = document.getElementById("unity-canvas");
+    createUnityInstance(canvas, {
+      dataUrl: "Build/{{{ DATA_FILENAME }}}",
+      frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_WASM
+      codeUrl: "Build/{{{ CODE_FILENAME }}}",
+#endif
+      streamingAssetsUrl: "StreamingAssets",
+      companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+      productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+      productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+      matchWebGLToCanvasSize: true,
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+    }, function (progress) {
+      document.getElementById("fill").style.width = Math.round(progress * 100) + "%";
+    }).then(function () {
+      document.getElementById("loading").remove();
+    }).catch(function (message) {
+      document.getElementById("error").textContent = message;
+    });
+  </script>
+</body>
+</html>

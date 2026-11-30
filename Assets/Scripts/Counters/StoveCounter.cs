@@ -1,10 +1,12 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
-using static CuttingCounter;
 
+/// <summary>
+/// Remix: the course sent the current frying/burning recipe to clients with ClientRpcs, so a
+/// player who joined mid-fry had no recipe. Here every peer derives the recipe from the object on
+/// the stove, which is itself replicated state, and all the logic runs on the host.
+/// </summary>
 public class StoveCounter : BaseCounter, IHasProgress {
 
 
@@ -27,11 +29,9 @@ public class StoveCounter : BaseCounter, IHasProgress {
     [SerializeField] private BurningRecipeSO[] burningRecipeSOArray;
 
 
-    private NetworkVariable<State> state = new NetworkVariable<State>(State.Idle);
-    private NetworkVariable<float> fryingTimer = new NetworkVariable<float>(0f);
-    private FryingRecipeSO fryingRecipeSO;
-    private NetworkVariable<float> burningTimer = new NetworkVariable<float>(0f);
-    private BurningRecipeSO burningRecipeSO;
+    private readonly NetworkVariable<State> state = new NetworkVariable<State>(State.Idle);
+    private readonly NetworkVariable<float> fryingTimer = new NetworkVariable<float>(0f);
+    private readonly NetworkVariable<float> burningTimer = new NetworkVariable<float>(0f);
 
 
     public override void OnNetworkSpawn() {
@@ -40,17 +40,36 @@ public class StoveCounter : BaseCounter, IHasProgress {
         state.OnValueChanged += State_OnValueChanged;
     }
 
+    public override void OnNetworkDespawn() {
+        fryingTimer.OnValueChanged -= FryingTimer_OnValueChanged;
+        burningTimer.OnValueChanged -= BurningTimer_OnValueChanged;
+        state.OnValueChanged -= State_OnValueChanged;
+    }
+
+    private int replayFrame = -1;
+
+    private void Start() {
+        // A late joiner: start the sizzle and the bar for a stove that is already cooking,
+        // a frame later so the visuals have subscribed in their own Start.
+        if (state.Value != State.Idle) replayFrame = Time.frameCount + 1;
+    }
+
+    private FryingRecipeSO CurrentFryingRecipe => HasKitchenObject() ? GetFryingRecipeSOWithInput(GetKitchenObject().GetKitchenObjectSO()) : null;
+    private BurningRecipeSO CurrentBurningRecipe => HasKitchenObject() ? GetBurningRecipeSOWithInput(GetKitchenObject().GetKitchenObjectSO()) : null;
+
     private void FryingTimer_OnValueChanged(float previousValue, float newValue) {
-        float fryingTimerMax = fryingRecipeSO != null ? fryingRecipeSO.fryingTimerMax : 1f;
+        FryingRecipeSO recipe = CurrentFryingRecipe;
+        if (state.Value != State.Frying || recipe == null) return;
         OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs {
-            progressNormalized = fryingTimer.Value / fryingTimerMax
+            progressNormalized = fryingTimer.Value / recipe.fryingTimerMax
         });
     }
 
     private void BurningTimer_OnValueChanged(float previousValue, float newValue) {
-        float burningTimerMax = burningRecipeSO != null ? burningRecipeSO.burningTimerMax: 1f;
+        BurningRecipeSO recipe = CurrentBurningRecipe;
+        if (state.Value != State.Fried || recipe == null) return;
         OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs {
-            progressNormalized = burningTimer.Value / burningTimerMax
+            progressNormalized = burningTimer.Value / recipe.burningTimerMax
         });
     }
 
@@ -67,46 +86,58 @@ public class StoveCounter : BaseCounter, IHasProgress {
     }
 
     private void Update() {
+        if (replayFrame >= 0 && Time.frameCount >= replayFrame) {
+            replayFrame = -1;
+            State_OnValueChanged(State.Idle, state.Value);
+        }
+
         if (!IsServer) {
             return;
         }
 
-        if (HasKitchenObject()) {
-            switch (state.Value) {
-                case State.Idle:
+        if (!HasKitchenObject()) {
+            return;
+        }
+
+        switch (state.Value) {
+            case State.Idle:
+                break;
+            case State.Frying: {
+                FryingRecipeSO recipe = CurrentFryingRecipe;
+                if (recipe == null) {
+                    state.Value = State.Idle;
                     break;
-                case State.Frying:
-                    fryingTimer.Value += Time.deltaTime;
+                }
+                fryingTimer.Value += Time.deltaTime;
 
-                    if (fryingTimer.Value > fryingRecipeSO.fryingTimerMax) {
-                        // Fried
-                        KitchenObject.DestroyKitchenObject(GetKitchenObject());
+                if (fryingTimer.Value > recipe.fryingTimerMax) {
+                    // Fried
+                    KitchenObject.DestroyKitchenObject(GetKitchenObject());
+                    KitchenObject.SpawnKitchenObject(recipe.output, this);
 
-                        KitchenObject.SpawnKitchenObject(fryingRecipeSO.output, this);
-
-                        state.Value = State.Fried;
-                        burningTimer.Value = 0f;
-                        SetBurningRecipeSOClientRpc(
-                            KitchenGameMultiplayer.Instance.GetKitchenObjectSOIndex(GetKitchenObject().GetKitchenObjectSO())
-                        );
-                    }
-                    break;
-                case State.Fried:
-                    burningTimer.Value += Time.deltaTime;
-
-                    if (burningTimer.Value > burningRecipeSO.burningTimerMax) {
-                        // Fried
-                        KitchenObject.DestroyKitchenObject(GetKitchenObject());
-
-                        KitchenObject.SpawnKitchenObject(burningRecipeSO.output, this);
-
-                        state.Value = State.Burned;
-
-                    }
-                    break;
-                case State.Burned:
-                    break;
+                    burningTimer.Value = 0f;
+                    state.Value = State.Fried;
+                }
+                break;
             }
+            case State.Fried: {
+                BurningRecipeSO recipe = CurrentBurningRecipe;
+                if (recipe == null) {
+                    break;
+                }
+                burningTimer.Value += Time.deltaTime;
+
+                if (burningTimer.Value > recipe.burningTimerMax) {
+                    // Burned
+                    KitchenObject.DestroyKitchenObject(GetKitchenObject());
+                    KitchenObject.SpawnKitchenObject(recipe.output, this);
+
+                    state.Value = State.Burned;
+                }
+                break;
+            }
+            case State.Burned:
+                break;
         }
     }
 
@@ -117,16 +148,11 @@ public class StoveCounter : BaseCounter, IHasProgress {
                 // Player is carrying something
                 if (HasRecipeWithInput(player.GetKitchenObject().GetKitchenObjectSO())) {
                     // Player carrying something that can be Fried
-                    KitchenObject kitchenObject = player.GetKitchenObject();
-                    kitchenObject.SetKitchenObjectParent(this);
+                    player.GetKitchenObject().SetKitchenObjectParent(this);
 
-                    InteractLogicPlaceObjectOnCounterServerRpc(
-                        KitchenGameMultiplayer.Instance.GetKitchenObjectSOIndex(kitchenObject.GetKitchenObjectSO())
-                    );
-
+                    fryingTimer.Value = 0f;
+                    state.Value = State.Frying;
                 }
-            } else {
-                // Player not carrying anything
             }
         } else {
             // There is a KitchenObject here
@@ -137,56 +163,34 @@ public class StoveCounter : BaseCounter, IHasProgress {
                     if (plateKitchenObject.TryAddIngredient(GetKitchenObject().GetKitchenObjectSO())) {
                         KitchenObject.DestroyKitchenObject(GetKitchenObject());
 
-                        SetStateIdleServerRpc();
+                        state.Value = State.Idle;
                     }
                 }
             } else {
                 // Player is not carrying anything
                 GetKitchenObject().SetKitchenObjectParent(player);
 
-                SetStateIdleServerRpc();
+                state.Value = State.Idle;
             }
         }
     }
 
-    [ServerRpc(RequireOwnership = false)]
-    private void SetStateIdleServerRpc() {
-        state.Value = State.Idle;
+    public bool HasRecipeWithInput(KitchenObjectSO inputKitchenObjectSO) {
+        return GetFryingRecipeSOWithInput(inputKitchenObjectSO) != null;
     }
 
-    [ServerRpc(RequireOwnership = false)]
-    private void InteractLogicPlaceObjectOnCounterServerRpc(int kitchenObjectSOIndex) {
-        fryingTimer.Value = 0f;
-        state.Value = State.Frying;
-
-        SetFryingRecipeSOClientRpc(kitchenObjectSOIndex);
-    }
-
-    [ClientRpc]
-    private void SetFryingRecipeSOClientRpc(int kitchenObjectSOIndex) {
-        KitchenObjectSO kitchenObjectSO = KitchenGameMultiplayer.Instance.GetKitchenObjectSOFromIndex(kitchenObjectSOIndex);
-        fryingRecipeSO = GetFryingRecipeSOWithInput(kitchenObjectSO);
-    }
-
-    [ClientRpc]
-    private void SetBurningRecipeSOClientRpc(int kitchenObjectSOIndex) {
-        KitchenObjectSO kitchenObjectSO = KitchenGameMultiplayer.Instance.GetKitchenObjectSOFromIndex(kitchenObjectSOIndex);
-        burningRecipeSO = GetBurningRecipeSOWithInput(kitchenObjectSO);
-    }
-
-    private bool HasRecipeWithInput(KitchenObjectSO inputKitchenObjectSO) {
+    public KitchenObjectSO GetOutputForInput(KitchenObjectSO inputKitchenObjectSO) {
         FryingRecipeSO fryingRecipeSO = GetFryingRecipeSOWithInput(inputKitchenObjectSO);
-        return fryingRecipeSO != null;
+        return fryingRecipeSO != null ? fryingRecipeSO.output : null;
     }
 
-
-    private KitchenObjectSO GetOutputForInput(KitchenObjectSO inputKitchenObjectSO) {
-        FryingRecipeSO fryingRecipeSO = GetFryingRecipeSOWithInput(inputKitchenObjectSO);
-        if (fryingRecipeSO != null) {
-            return fryingRecipeSO.output;
-        } else {
-            return null;
+    public KitchenObjectSO GetInputForOutput(KitchenObjectSO outputKitchenObjectSO) {
+        foreach (FryingRecipeSO fryingRecipeSO in fryingRecipeSOArray) {
+            if (fryingRecipeSO.output == outputKitchenObjectSO) {
+                return fryingRecipeSO.input;
+            }
         }
+        return null;
     }
 
     private FryingRecipeSO GetFryingRecipeSOWithInput(KitchenObjectSO inputKitchenObjectSO) {
@@ -209,6 +213,10 @@ public class StoveCounter : BaseCounter, IHasProgress {
 
     public bool IsFried() {
         return state.Value == State.Fried;
+    }
+
+    public State GetState() {
+        return state.Value;
     }
 
 }

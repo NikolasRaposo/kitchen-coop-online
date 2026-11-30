@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Collections.Generic;
 using TMPro;
 using Unity.Netcode;
 using UnityEngine;
@@ -14,6 +12,8 @@ public class GameOverUI : MonoBehaviour {
 
     private void Awake() {
         playAgainButton.onClick.AddListener(() => {
+            KitchenGameLobby.Instance?.LeaveLobby();
+            KitchenGameLobby.ClearSession();
             NetworkManager.Singleton.Shutdown();
             Loader.Load(Loader.Scene.MainMenuScene);
         });
@@ -37,6 +37,7 @@ public class GameOverUI : MonoBehaviour {
 
     private void Show() {
         gameObject.SetActive(true);
+
         playAgainButton.Select();
     }
 

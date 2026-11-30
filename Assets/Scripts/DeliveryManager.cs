@@ -1,9 +1,18 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
+/// <summary>
+/// Remix: the waiting orders are a NetworkList and the score a NetworkVariable, both written only
+/// by the host, and the plate is matched on the host.
+///
+/// The course matched the plate on the client that delivered it and sent the *index* of the
+/// order it matched. If two players delivered in the same moment, the second index referred to a
+/// list that had already shifted on the host, and the wrong order could be removed for everyone.
+/// Each client also kept its own copy of the list and the score,
+/// so a late joiner saw no orders and a score of zero.
+/// </summary>
 public class DeliveryManager : NetworkBehaviour {
 
 
@@ -19,21 +28,56 @@ public class DeliveryManager : NetworkBehaviour {
     [SerializeField] private RecipeListSO recipeListSO;
 
 
-    private List<RecipeSO> waitingRecipeSOList;
+    private NetworkList<int> waitingRecipeIndexes;
+    private readonly NetworkVariable<int> successfulRecipesAmount = new NetworkVariable<int>(0);
+    private readonly List<RecipeSO> waitingRecipeSOList = new List<RecipeSO>();
     private float spawnRecipeTimer = 4f;
     private float spawnRecipeTimerMax = 4f;
     private int waitingRecipesMax = 4;
-    private int successfulRecipesAmount;
+    private int replayFrame = -1;
 
 
     private void Awake() {
         Instance = this;
 
+        waitingRecipeIndexes = new NetworkList<int>();
+    }
 
-        waitingRecipeSOList = new List<RecipeSO>();
+    public override void OnNetworkSpawn() {
+        waitingRecipeIndexes.OnListChanged += WaitingRecipeIndexes_OnListChanged;
+        RebuildLocalList();
+        // UI subscribes in Start; show orders that existed before we joined a frame later.
+        replayFrame = Time.frameCount + 1;
+    }
+
+    public override void OnNetworkDespawn() {
+        waitingRecipeIndexes.OnListChanged -= WaitingRecipeIndexes_OnListChanged;
+    }
+
+    private void WaitingRecipeIndexes_OnListChanged(NetworkListEvent<int> changeEvent) {
+        RebuildLocalList();
+        if (changeEvent.Type == NetworkListEvent<int>.EventType.Add) {
+            OnRecipeSpawned?.Invoke(this, EventArgs.Empty);
+        } else {
+            OnRecipeCompleted?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void RebuildLocalList() {
+        waitingRecipeSOList.Clear();
+        foreach (int index in waitingRecipeIndexes) {
+            if (index >= 0 && index < recipeListSO.recipeSOList.Count) {
+                waitingRecipeSOList.Add(recipeListSO.recipeSOList[index]);
+            }
+        }
     }
 
     private void Update() {
+        if (replayFrame >= 0 && Time.frameCount >= replayFrame) {
+            replayFrame = -1;
+            OnRecipeSpawned?.Invoke(this, EventArgs.Empty);
+        }
+
         if (!IsServer) {
             return;
         }
@@ -42,92 +86,63 @@ public class DeliveryManager : NetworkBehaviour {
         if (spawnRecipeTimer <= 0f) {
             spawnRecipeTimer = spawnRecipeTimerMax;
 
-            if (KitchenGameManager.Instance.IsGamePlaying() && waitingRecipeSOList.Count < waitingRecipesMax) {
-                int waitingRecipeSOIndex = UnityEngine.Random.Range(0, recipeListSO.recipeSOList.Count);
-
-                SpawnNewWaitingRecipeClientRpc(waitingRecipeSOIndex);
+            if (KitchenGameManager.Instance.IsGamePlaying() && waitingRecipeIndexes.Count < waitingRecipesMax) {
+                waitingRecipeIndexes.Add(UnityEngine.Random.Range(0, recipeListSO.recipeSOList.Count));
             }
         }
     }
 
-    [ClientRpc]
-    private void SpawnNewWaitingRecipeClientRpc(int waitingRecipeSOIndex) {
-        RecipeSO waitingRecipeSO = recipeListSO.recipeSOList[waitingRecipeSOIndex];
-
-        waitingRecipeSOList.Add(waitingRecipeSO);
-
-        OnRecipeSpawned?.Invoke(this, EventArgs.Empty);
-    }
-
+    /// <summary>Host only: matches the plate against the host's own list of orders.</summary>
     public void DeliverRecipe(PlateKitchenObject plateKitchenObject) {
-        for (int i = 0; i < waitingRecipeSOList.Count; i++) {
-            RecipeSO waitingRecipeSO = waitingRecipeSOList[i];
+        if (!IsServer) return;
 
-            if (waitingRecipeSO.kitchenObjectSOList.Count == plateKitchenObject.GetKitchenObjectSOList().Count) {
-                // Has the same number of ingredients
-                bool plateContentsMatchesRecipe = true;
-                foreach (KitchenObjectSO recipeKitchenObjectSO in waitingRecipeSO.kitchenObjectSOList) {
-                    // Cycling through all ingredients in the Recipe
-                    bool ingredientFound = false;
-                    foreach (KitchenObjectSO plateKitchenObjectSO in plateKitchenObject.GetKitchenObjectSOList()) {
-                        // Cycling through all ingredients in the Plate
-                        if (plateKitchenObjectSO == recipeKitchenObjectSO) {
-                            // Ingredient matches!
-                            ingredientFound = true;
-                            break;
-                        }
-                    }
-                    if (!ingredientFound) {
-                        // This Recipe ingredient was not found on the Plate
-                        plateContentsMatchesRecipe = false;
-                    }
-                }
-
-                if (plateContentsMatchesRecipe) {
-                    // Player delivered the correct recipe!
-                    DeliverCorrectRecipeServerRpc(i);
-                    return;
-                }
-            }
+        int match = FindMatchingRecipe(plateKitchenObject.GetKitchenObjectSOList());
+        if (match >= 0) {
+            // Player delivered the correct recipe!
+            waitingRecipeIndexes.RemoveAt(match);
+            successfulRecipesAmount.Value++;
+            DeliveryResultRpc(true);
+        } else {
+            // Player did not deliver a correct recipe
+            DeliveryResultRpc(false);
         }
-
-        // No matches found!
-        // Player did not deliver a correct recipe
-        DeliverIncorrectRecipeServerRpc();
     }
 
-    [ServerRpc(RequireOwnership = false)]
-    private void DeliverIncorrectRecipeServerRpc() {
-        DeliverIncorrectRecipeClientRpc();
+    /// <summary>Index of the first waiting order with exactly these ingredients, or -1.</summary>
+    public int FindMatchingRecipe(List<KitchenObjectSO> plateContents) {
+        for (int i = 0; i < waitingRecipeSOList.Count; i++) {
+            if (Matches(waitingRecipeSOList[i], plateContents)) return i;
+        }
+        return -1;
     }
 
-    [ClientRpc]
-    private void DeliverIncorrectRecipeClientRpc() {
-        OnRecipeFailed?.Invoke(this, EventArgs.Empty);
+    public static bool Matches(RecipeSO recipeSO, List<KitchenObjectSO> plateContents) {
+        if (recipeSO.kitchenObjectSOList.Count != plateContents.Count) return false;
+        foreach (KitchenObjectSO ingredient in recipeSO.kitchenObjectSOList) {
+            if (!plateContents.Contains(ingredient)) return false;
+        }
+        return true;
     }
 
-    [ServerRpc(RequireOwnership = false)]
-    private void DeliverCorrectRecipeServerRpc(int waitingRecipeSOListIndex) {
-        DeliverCorrectRecipeClientRpc(waitingRecipeSOListIndex);
+    [Rpc(SendTo.ClientsAndHost)]
+    private void DeliveryResultRpc(bool success) {
+        if (success) {
+            OnRecipeSuccess?.Invoke(this, EventArgs.Empty);
+        } else {
+            OnRecipeFailed?.Invoke(this, EventArgs.Empty);
+        }
     }
-
-    [ClientRpc]
-    private void DeliverCorrectRecipeClientRpc(int waitingRecipeSOListIndex) {
-        successfulRecipesAmount++;
-
-        waitingRecipeSOList.RemoveAt(waitingRecipeSOListIndex);
-
-        OnRecipeCompleted?.Invoke(this, EventArgs.Empty);
-        OnRecipeSuccess?.Invoke(this, EventArgs.Empty);
-    }
-
 
     public List<RecipeSO> GetWaitingRecipeSOList() {
         return waitingRecipeSOList;
     }
 
+    public List<RecipeSO> GetAllRecipes() {
+        return recipeListSO.recipeSOList;
+    }
+
     public int GetSuccessfulRecipesAmount() {
-        return successfulRecipesAmount;
+        return successfulRecipesAmount.Value;
     }
 
 }

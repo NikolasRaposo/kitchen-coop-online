@@ -1,9 +1,12 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
+/// <summary>
+/// Remix: the cutting progress is a NetworkVariable owned by the host. In the course every client
+/// counted cuts locally from ClientRpcs, and the "done?" check ran in a second ServerRpc that could
+/// arrive before the cut it was checking; a late joiner started from zero.
+/// </summary>
 public class CuttingCounter : BaseCounter, IHasProgress {
 
 
@@ -21,8 +24,32 @@ public class CuttingCounter : BaseCounter, IHasProgress {
     [SerializeField] private CuttingRecipeSO[] cuttingRecipeSOArray;
 
 
-    private int cuttingProgress;
+    private readonly NetworkVariable<int> cuttingProgress = new NetworkVariable<int>(0);
 
+
+    public override void OnNetworkSpawn() {
+        cuttingProgress.OnValueChanged += CuttingProgress_OnValueChanged;
+    }
+
+    public override void OnNetworkDespawn() {
+        cuttingProgress.OnValueChanged -= CuttingProgress_OnValueChanged;
+    }
+
+    private void CuttingProgress_OnValueChanged(int previous, int current) {
+        if (current > previous) {
+            OnCut?.Invoke(this, EventArgs.Empty);
+            OnAnyCut?.Invoke(this, EventArgs.Empty);
+        }
+
+        float max = 1f;
+        if (HasKitchenObject()) {
+            CuttingRecipeSO recipe = GetCuttingRecipeSOWithInput(GetKitchenObject().GetKitchenObjectSO());
+            if (recipe != null) max = recipe.cuttingProgressMax;
+        }
+        OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs {
+            progressNormalized = current == 0 ? 0f : Mathf.Clamp01(current / max)
+        });
+    }
 
     public override void Interact(Player player) {
         if (!HasKitchenObject()) {
@@ -31,13 +58,9 @@ public class CuttingCounter : BaseCounter, IHasProgress {
                 // Player is carrying something
                 if (HasRecipeWithInput(player.GetKitchenObject().GetKitchenObjectSO())) {
                     // Player carrying something that can be Cut
-                    KitchenObject kitchenObject = player.GetKitchenObject();
-                    kitchenObject.SetKitchenObjectParent(this);
-
-                    InteractLogicPlaceObjectOnCounterServerRpc();
+                    player.GetKitchenObject().SetKitchenObjectParent(this);
+                    cuttingProgress.Value = 0;
                 }
-            } else {
-                // Player not carrying anything
             }
         } else {
             // There is a KitchenObject here
@@ -47,90 +70,52 @@ public class CuttingCounter : BaseCounter, IHasProgress {
                     // Player is holding a Plate
                     if (plateKitchenObject.TryAddIngredient(GetKitchenObject().GetKitchenObjectSO())) {
                         KitchenObject.DestroyKitchenObject(GetKitchenObject());
+                        cuttingProgress.Value = 0;
                     }
                 }
             } else {
                 // Player is not carrying anything
                 GetKitchenObject().SetKitchenObjectParent(player);
+                cuttingProgress.Value = 0;
             }
         }
-    }
-
-    [ServerRpc(RequireOwnership = false)]
-    private void InteractLogicPlaceObjectOnCounterServerRpc() {
-        InteractLogicPlaceObjectOnCounterClientRpc();
-    }
-
-    [ClientRpc]
-    private void InteractLogicPlaceObjectOnCounterClientRpc() {
-        cuttingProgress = 0;
-
-        OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs {
-            progressNormalized = 0f
-        });
-
     }
 
     public override void InteractAlternate(Player player) {
-        if (HasKitchenObject() && HasRecipeWithInput(GetKitchenObject().GetKitchenObjectSO())) {
-            // There is a KitchenObject here AND it can be cut
-            CutObjectServerRpc();
-            TestCuttingProgressDoneServerRpc();
-        }
-    }
-
-    [ServerRpc(RequireOwnership = false)]
-    private void CutObjectServerRpc() {
-        if (HasKitchenObject() && HasRecipeWithInput(GetKitchenObject().GetKitchenObjectSO())) {
-            // There is a KitchenObject here AND it can be cut
-            CutObjectClientRpc();
-        }
-    }
-
-    [ClientRpc]
-    private void CutObjectClientRpc() {
-        cuttingProgress++;
-
-        OnCut?.Invoke(this, EventArgs.Empty);
-        OnAnyCut?.Invoke(this, EventArgs.Empty);
-
+        if (!HasKitchenObject()) return;
         CuttingRecipeSO cuttingRecipeSO = GetCuttingRecipeSOWithInput(GetKitchenObject().GetKitchenObjectSO());
+        if (cuttingRecipeSO == null) return;
 
-        OnProgressChanged?.Invoke(this, new IHasProgress.OnProgressChangedEventArgs {
-            progressNormalized = (float)cuttingProgress / cuttingRecipeSO.cuttingProgressMax
-        });
+        // One cut, and the "is it done?" check, in the same host step.
+        cuttingProgress.Value++;
 
+        if (cuttingProgress.Value >= cuttingRecipeSO.cuttingProgressMax) {
+            KitchenObject.DestroyKitchenObject(GetKitchenObject());
+            KitchenObject.SpawnKitchenObject(cuttingRecipeSO.output, this);
+        }
     }
 
-    [ServerRpc(RequireOwnership = false)]
-    private void TestCuttingProgressDoneServerRpc() {
-        if (HasKitchenObject() && HasRecipeWithInput(GetKitchenObject().GetKitchenObjectSO())) {
-            // There is a KitchenObject here AND it can be cut
-            CuttingRecipeSO cuttingRecipeSO = GetCuttingRecipeSOWithInput(GetKitchenObject().GetKitchenObjectSO());
+    /// <summary>The object here can still be cut (used by the bots).</summary>
+    public bool CanCut() {
+        return HasKitchenObject() && HasRecipeWithInput(GetKitchenObject().GetKitchenObjectSO());
+    }
 
-            if (cuttingProgress >= cuttingRecipeSO.cuttingProgressMax) {
-                KitchenObjectSO outputKitchenObjectSO = GetOutputForInput(GetKitchenObject().GetKitchenObjectSO());
+    public bool HasRecipeWithInput(KitchenObjectSO inputKitchenObjectSO) {
+        return GetCuttingRecipeSOWithInput(inputKitchenObjectSO) != null;
+    }
 
-                KitchenObject.DestroyKitchenObject(GetKitchenObject());
+    public KitchenObjectSO GetOutputForInput(KitchenObjectSO inputKitchenObjectSO) {
+        CuttingRecipeSO cuttingRecipeSO = GetCuttingRecipeSOWithInput(inputKitchenObjectSO);
+        return cuttingRecipeSO != null ? cuttingRecipeSO.output : null;
+    }
 
-                KitchenObject.SpawnKitchenObject(outputKitchenObjectSO, this);
+    public KitchenObjectSO GetInputForOutput(KitchenObjectSO outputKitchenObjectSO) {
+        foreach (CuttingRecipeSO cuttingRecipeSO in cuttingRecipeSOArray) {
+            if (cuttingRecipeSO.output == outputKitchenObjectSO) {
+                return cuttingRecipeSO.input;
             }
         }
-    }
-
-    private bool HasRecipeWithInput(KitchenObjectSO inputKitchenObjectSO) {
-        CuttingRecipeSO cuttingRecipeSO = GetCuttingRecipeSOWithInput(inputKitchenObjectSO);
-        return cuttingRecipeSO != null;
-    }
-
-
-    private KitchenObjectSO GetOutputForInput(KitchenObjectSO inputKitchenObjectSO) {
-        CuttingRecipeSO cuttingRecipeSO = GetCuttingRecipeSOWithInput(inputKitchenObjectSO);
-        if (cuttingRecipeSO != null) {
-            return cuttingRecipeSO.output;
-        } else {
-            return null;
-        }
+        return null;
     }
 
     private CuttingRecipeSO GetCuttingRecipeSOWithInput(KitchenObjectSO inputKitchenObjectSO) {

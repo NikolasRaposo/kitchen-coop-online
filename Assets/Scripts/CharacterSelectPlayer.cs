@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Collections.Generic;
 using TMPro;
 using Unity.Netcode;
 using UnityEngine;
@@ -17,22 +15,14 @@ public class CharacterSelectPlayer : MonoBehaviour {
 
     private void Awake() {
         kickButton.onClick.AddListener(() => {
-            PlayerData playerData = KitchenGameMultiplayer.Instance.GetPlayerDataFromPlayerIndex(playerIndex);
-            KitchenGameLobby.Instance.KickPlayer(playerData.playerId.ToString());
-            KitchenGameMultiplayer.Instance.KickPlayer(playerData.clientId);
+            // Remix: kicks a person (Lobby + connection) or removes a bot.
+            KitchenGameMultiplayer.Instance.KickPlayer(playerIndex);
         });
     }
 
     private void Start() {
         KitchenGameMultiplayer.Instance.OnPlayerDataNetworkListChanged += KitchenGameMultiplayer_OnPlayerDataNetworkListChanged;
-        CharacterSelectReady.Instance.OnReadyChanged += CharacterSelectReady_OnReadyChanged;
 
-        kickButton.gameObject.SetActive(NetworkManager.Singleton.IsServer);
-
-        UpdatePlayer();
-    }
-
-    private void CharacterSelectReady_OnReadyChanged(object sender, System.EventArgs e) {
         UpdatePlayer();
     }
 
@@ -46,11 +36,14 @@ public class CharacterSelectPlayer : MonoBehaviour {
 
             PlayerData playerData = KitchenGameMultiplayer.Instance.GetPlayerDataFromPlayerIndex(playerIndex);
 
-            readyGameObject.SetActive(CharacterSelectReady.Instance.IsPlayerReady(playerData.clientId));
+            readyGameObject.SetActive(playerData.isReady);
 
             playerNameText.text = playerData.playerName.ToString();
 
             playerVisual.SetPlayerColor(KitchenGameMultiplayer.Instance.GetPlayerColor(playerData.colorId));
+
+            bool isHostSeat = !playerData.isBot && playerData.clientId == NetworkManager.ServerClientId;
+            kickButton.gameObject.SetActive(NetworkManager.Singleton.IsServer && !isHostSeat);
         } else {
             Hide();
         }
@@ -65,8 +58,9 @@ public class CharacterSelectPlayer : MonoBehaviour {
     }
 
     private void OnDestroy() {
-        KitchenGameMultiplayer.Instance.OnPlayerDataNetworkListChanged -= KitchenGameMultiplayer_OnPlayerDataNetworkListChanged;
+        if (KitchenGameMultiplayer.Instance != null) {
+            KitchenGameMultiplayer.Instance.OnPlayerDataNetworkListChanged -= KitchenGameMultiplayer_OnPlayerDataNetworkListChanged;
+        }
     }
-
 
 }

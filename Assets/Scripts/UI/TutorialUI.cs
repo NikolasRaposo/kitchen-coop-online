@@ -24,7 +24,12 @@ public class TutorialUI : MonoBehaviour {
 
         UpdateVisual();
 
-        Show();
+        // Remix: a player who reconnects mid-match is already "ready".
+        if (KitchenGameManager.Instance.IsLocalPlayerReady()) {
+            Hide();
+        } else {
+            Show();
+        }
     }
 
     private void KitchenGameManager_OnLocalPlayerReadyChanged(object sender, System.EventArgs e) {

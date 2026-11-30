@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.UI;
@@ -17,6 +15,9 @@ public class GamePauseUI : MonoBehaviour {
             KitchenGameManager.Instance.TogglePauseGame();
         });
         mainMenuButton.onClick.AddListener(() => {
+            // A deliberate leave: free the seat and don't rejoin on the next load.
+            KitchenGameLobby.Instance?.LeaveLobby();
+            KitchenGameLobby.ClearSession();
             NetworkManager.Singleton.Shutdown();
             Loader.Load(Loader.Scene.MainMenuScene);
         });

@@ -1,7 +1,4 @@
-using System.Collections;
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 public class MainMenuUI : MonoBehaviour {
@@ -18,14 +15,29 @@ public class MainMenuUI : MonoBehaviour {
             Loader.Load(Loader.Scene.LobbyScene);
         });
         playSingleplayerButton.onClick.AddListener(() => {
+            // Remix: solo is you plus bots, on the same host code as an online match.
             KitchenGameMultiplayer.playMultiplayer = false;
+            KitchenGameLobby.ClearSession();
             Loader.Load(Loader.Scene.LobbyScene);
         });
         quitButton.onClick.AddListener(() => {
             Application.Quit();
         });
+#if UNITY_WEBGL
+        // There is nothing to quit to in a browser tab.
+        quitButton.gameObject.SetActive(false);
+#endif
 
         Time.timeScale = 1f;
+    }
+
+    private void Start() {
+        // Remix: an invite link (?room=CODE) or a tab that was in a room goes straight to the lobby,
+        // which joins or rejoins it.
+        if (KitchenGameLobby.HasSavedSession || KitchenGameLobby.HasPendingUrlRoom) {
+            KitchenGameMultiplayer.playMultiplayer = true;
+            Loader.Load(Loader.Scene.LobbyScene);
+        }
     }
 
 }

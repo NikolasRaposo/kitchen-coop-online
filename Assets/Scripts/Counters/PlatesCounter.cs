@@ -1,9 +1,11 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
+/// <summary>
+/// Remix: the number of plates waiting is a NetworkVariable. In the course each client counted
+/// plates from ClientRpcs, so a late joiner saw an empty plate stack while the host had four.
+/// </summary>
 public class PlatesCounter : BaseCounter {
 
 
@@ -16,11 +18,39 @@ public class PlatesCounter : BaseCounter {
 
     private float spawnPlateTimer;
     private float spawnPlateTimerMax = 4f;
-    private int platesSpawnedAmount;
+    private readonly NetworkVariable<int> platesSpawnedAmount = new NetworkVariable<int>(0);
     private int platesSpawnedAmountMax = 4;
+    private int shownPlates;
 
+
+    public override void OnNetworkSpawn() {
+        platesSpawnedAmount.OnValueChanged += (_, _) => SyncVisuals();
+    }
+
+    private int replayFrame = -1;
+
+    private void Start() {
+        // Show plates that existed before we joined, a frame later so the visual has subscribed.
+        replayFrame = Time.frameCount + 1;
+    }
+
+    private void SyncVisuals() {
+        while (shownPlates < platesSpawnedAmount.Value) {
+            shownPlates++;
+            OnPlateSpawned?.Invoke(this, EventArgs.Empty);
+        }
+        while (shownPlates > platesSpawnedAmount.Value) {
+            shownPlates--;
+            OnPlateRemoved?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     private void Update() {
+        if (replayFrame >= 0 && Time.frameCount >= replayFrame) {
+            replayFrame = -1;
+            SyncVisuals();
+        }
+
         if (!IsServer) {
             return;
         }
@@ -29,46 +59,26 @@ public class PlatesCounter : BaseCounter {
         if (spawnPlateTimer > spawnPlateTimerMax) {
             spawnPlateTimer = 0f;
 
-            if (KitchenGameManager.Instance.IsGamePlaying() && platesSpawnedAmount < platesSpawnedAmountMax) {
-                SpawnPlateServerRpc();
+            if (KitchenGameManager.Instance.IsGamePlaying() && platesSpawnedAmount.Value < platesSpawnedAmountMax) {
+                platesSpawnedAmount.Value++;
             }
         }
     }
 
-    [ServerRpc]
-    private void SpawnPlateServerRpc() {
-        SpawnPlateClientRpc();
-    }
-
-    [ClientRpc]
-    private void SpawnPlateClientRpc() {
-        platesSpawnedAmount++;
-
-        OnPlateSpawned?.Invoke(this, EventArgs.Empty);
+    public int GetPlateCount() {
+        return platesSpawnedAmount.Value;
     }
 
     public override void Interact(Player player) {
         if (!player.HasKitchenObject()) {
             // Player is empty handed
-            if (platesSpawnedAmount > 0) {
+            if (platesSpawnedAmount.Value > 0) {
                 // There's at least one plate here
-                KitchenObject.SpawnKitchenObject(plateKitchenObjectSO, player);
-
-                InteractLogicServerRpc();
+                if (KitchenObject.SpawnKitchenObject(plateKitchenObjectSO, player) != null) {
+                    platesSpawnedAmount.Value--;
+                }
             }
         }
-    }
-
-    [ServerRpc(RequireOwnership = false)]
-    private void InteractLogicServerRpc() {
-        InteractLogicClientRpc();
-    }
-
-    [ClientRpc]
-    private void InteractLogicClientRpc() {
-        platesSpawnedAmount--;
-
-        OnPlateRemoved?.Invoke(this, EventArgs.Empty);
     }
 
 }

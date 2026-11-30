@@ -1,9 +1,19 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
+using KitchenCoop;
 using Unity.Netcode;
 using UnityEngine;
 
+/// <summary>
+/// A chef. Remix changes from the course version:
+/// - A chef belongs to a seat (<see cref="seatIndex"/>), not to a connection. It is driven by
+///   local input when its seat's person is on this machine, and by <see cref="ChefBot"/> on the
+///   host when the seat is a bot or its person has dropped. The prefab has
+///   DontDestroyWithOwner, so a dropped player's chef stays in the kitchen with what it holds.
+/// - Interactions are requests: the owner sends "use this counter" and the host checks the game
+///   state, the distance from where the host sees the chef, a rate limit and a movement guard
+///   before running the counter logic on its own state.
+/// </summary>
 public class Player : NetworkBehaviour, IKitchenObjectParent {
 
 
@@ -13,10 +23,13 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
 
     public static void ResetStaticData() {
         OnAnyPlayerSpawned = null;
+        OnAnyPickedSomething = null;
+        AllPlayers.Clear();
     }
 
 
     public static Player LocalInstance { get; private set; }
+    public static readonly List<Player> AllPlayers = new List<Player>();
 
 
 
@@ -35,67 +48,225 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
     [SerializeField] private PlayerVisual playerVisual;
 
 
+    private readonly NetworkVariable<int> seatIndex = new NetworkVariable<int>(-1);
+    private readonly NetworkVariable<bool> isWalkingNetwork = new NetworkVariable<bool>(false,
+        NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
     private bool isWalking;
     private Vector3 lastInteractDir;
     private BaseCounter selectedCounter;
     private KitchenObject kitchenObject;
+    private int appliedColorId = -1;
+    private ChefBot bot;
+    private ChefNameTag nameTag;
 
+    // Host-side checks on what the owning client claims.
+    private MovementGuard movementGuard;
+    private readonly RateLimiter interactLimiter = new RateLimiter(6f, 4f);
+    private readonly RateLimiter alternateLimiter = new RateLimiter(12f, 6f);
+    public int RejectedInteractions { get; private set; }
+
+
+    public int SeatIndex => seatIndex.Value;
+    public float MoveSpeed => moveSpeed;
+    public LayerMask CollisionsLayerMask => collisionsLayerMask;
+
+    public PlayerData Seat {
+        get {
+            if (RoomState.Instance == null || seatIndex.Value < 0 || seatIndex.Value >= RoomState.Instance.SeatCount) return default;
+            return RoomState.Instance.GetSeat(seatIndex.Value);
+        }
+    }
+
+    /// <summary>The seat is a bot, or its person is not connected: the host's bot drives.</summary>
+    public bool IsBotControlled {
+        get {
+            if (RoomState.Instance == null || seatIndex.Value < 0 || seatIndex.Value >= RoomState.Instance.SeatCount) return false;
+            return RoomState.Instance.GetSeat(seatIndex.Value).IsBotControlled;
+        }
+    }
+
+    private bool IsLocalHuman {
+        get {
+            if (!IsSpawned || !IsOwner || IsBotControlled) return false;
+            PlayerData seat = Seat;
+            return seat.isConnected && seat.clientId == NetworkManager.LocalClientId;
+        }
+    }
+
+
+    /// <summary>Host only, before Spawn: which seat this chef belongs to.</summary>
+    public void SetSeat(int index) {
+        seatIndex.Value = index;
+        transform.position = spawnPositionList[Mathf.Clamp(index, 0, spawnPositionList.Count - 1)];
+    }
+
+    private void Awake() {
+        bot = GetComponent<ChefBot>();
+        if (bot == null) bot = gameObject.AddComponent<ChefBot>();
+        nameTag = ChefNameTag.Create(this);
+    }
 
     private void Start() {
         GameInput.Instance.OnInteractAction += GameInput_OnInteractAction;
         GameInput.Instance.OnInteractAlternateAction += GameInput_OnInteractAlternateAction;
-
-        PlayerData playerData = KitchenGameMultiplayer.Instance.GetPlayerDataFromClientId(OwnerClientId);
-        playerVisual.SetPlayerColor(KitchenGameMultiplayer.Instance.GetPlayerColor(playerData.colorId));
     }
 
     public override void OnNetworkSpawn() {
-        if (IsOwner) {
-            LocalInstance = this;
-        }
+        AllPlayers.Add(this);
+        // Generous slack: the host sees an interpolated position that can catch up after a lag spike.
+        movementGuard = new MovementGuard(moveSpeed, slack: 1.5f);
+        movementGuard.Reset(transform.position.x, transform.position.z, Time.time);
 
-        transform.position = spawnPositionList[KitchenGameMultiplayer.Instance.GetPlayerDataIndexFromClientId(OwnerClientId)];
-
+        RefreshLocalInstance();
         OnAnyPlayerSpawned?.Invoke(this, EventArgs.Empty);
+    }
 
-        if (IsServer) {
-            NetworkManager.Singleton.OnClientDisconnectCallback += NetworkManager_OnClientDisconnectCallback;
+    public override void OnNetworkDespawn() {
+        AllPlayers.Remove(this);
+        if (LocalInstance == this) LocalInstance = null;
+    }
+
+    public override void OnGainedOwnership() {
+        RefreshLocalInstance();
+    }
+
+    public override void OnLostOwnership() {
+        if (LocalInstance == this) {
+            LocalInstance = null;
+            SetSelectedCounter(null);
+        }
+        if (IsServer && movementGuard != null) {
+            // The host just took the chef over: whatever the old owner claimed no longer matters.
+            movementGuard.Reset(transform.position.x, transform.position.z, Time.time);
         }
     }
 
-    private void NetworkManager_OnClientDisconnectCallback(ulong clientId) {
-        if (clientId == OwnerClientId && HasKitchenObject()) {
-            KitchenObject.DestroyKitchenObject(GetKitchenObject());
+    private void RefreshLocalInstance() {
+        if (IsLocalHuman && LocalInstance != this) {
+            LocalInstance = this;
+            OnAnyPlayerSpawned?.Invoke(this, EventArgs.Empty);
+            if (!IsServer && KitchenGameManager.Instance != null && !KitchenGameManager.Instance.IsWaitingToStart()) {
+                // We joined a match already under way: this was a reconnect.
+                ReconnectBanner.ReportBackInControl(afterReload: true);
+            }
+        } else if (!IsLocalHuman && LocalInstance == this) {
+            LocalInstance = null;
+            SetSelectedCounter(null);
         }
+    }
+
+    public override void OnDestroy() {
+        if (GameInput.Instance != null) {
+            GameInput.Instance.OnInteractAction -= GameInput_OnInteractAction;
+            GameInput.Instance.OnInteractAlternateAction -= GameInput_OnInteractAlternateAction;
+        }
+        base.OnDestroy();
     }
 
     private void GameInput_OnInteractAlternateAction(object sender, EventArgs e) {
-        if (!KitchenGameManager.Instance.IsGamePlaying()) return;
+        if (LocalInstance != this || !KitchenGameManager.Instance.IsGamePlaying()) return;
 
         if (selectedCounter != null) {
-            selectedCounter.InteractAlternate(this);
+            InteractRpc(selectedCounter.NetworkObject, true);
         }
     }
 
     private void GameInput_OnInteractAction(object sender, System.EventArgs e) {
-        if (!KitchenGameManager.Instance.IsGamePlaying()) return;
+        if (LocalInstance != this || !KitchenGameManager.Instance.IsGamePlaying()) return;
 
         if (selectedCounter != null) {
-            selectedCounter.Interact(this);
+            InteractRpc(selectedCounter.NetworkObject, false);
         }
     }
 
-    private void Update() {
-        if (!IsOwner) {
-            return;
+
+    // ---------------------------------------------------------------- host-validated interaction
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    private void InteractRpc(NetworkObjectReference counterReference, bool alternate) {
+        counterReference.TryGet(out NetworkObject counterObject);
+        BaseCounter counter = counterObject != null ? counterObject.GetComponent<BaseCounter>() : null;
+        ServerInteract(counter, alternate);
+    }
+
+    /// <summary>Host only. Used by the RPC above and directly by the bot.</summary>
+    public InteractVerdict ServerInteract(BaseCounter counter, bool alternate) {
+        float now = Time.time;
+        float distance = counter != null ? HorizontalDistance(transform.position, counter.transform.position) : float.MaxValue;
+        bool rateOk = (alternate ? alternateLimiter : interactLimiter).TryTake(now);
+        bool flagged = !IsBotControlled && movementGuard.IsFlagged(now);
+
+        InteractVerdict verdict = InteractionRules.Check(
+            KitchenGameManager.Instance.IsGamePlaying(), counter != null, distance, rateOk, flagged);
+
+        if (verdict != InteractVerdict.Ok) {
+            RejectedInteractions++;
+            if (verdict != InteractVerdict.TooFast) {
+                Debug.Log($"[Host] Rejected interaction from seat {seatIndex.Value}: {verdict} ({distance:0.0} m)");
+            }
+            return verdict;
         }
 
-        HandleMovement();
-        HandleInteractions();
+        if (alternate) {
+            counter.InteractAlternate(this);
+        } else {
+            counter.Interact(this);
+        }
+        return verdict;
+    }
+
+    private static float HorizontalDistance(Vector3 a, Vector3 b) {
+        a.y = 0f;
+        b.y = 0f;
+        return Vector3.Distance(a, b);
+    }
+
+
+    // ---------------------------------------------------------------- update
+
+    private void Update() {
+        if (!IsSpawned) return;
+
+        RefreshLocalInstance();
+        UpdateColor();
+
+        if (IsServer) {
+            // Watch the position the owner reports. Bots are the host's own code.
+            if (!IsOwner && !IsBotControlled) {
+                movementGuard.Sample(transform.position.x, transform.position.z, Time.time);
+            } else {
+                movementGuard.Reset(transform.position.x, transform.position.z, Time.time);
+            }
+
+            if (IsOwner && IsBotControlled) {
+                bot.Tick();
+                isWalkingNetwork.Value = isWalking;
+                return;
+            }
+            if (!IsBotControlled) bot.Release();
+        }
+
+        if (LocalInstance == this) {
+            Vector2 inputVector = GameInput.Instance.GetMovementVectorNormalized();
+            Move(new Vector3(inputVector.x, 0f, inputVector.y));
+            HandleInteractions();
+            isWalkingNetwork.Value = isWalking;
+        }
+    }
+
+    private void UpdateColor() {
+        if (RoomState.Instance == null || seatIndex.Value < 0 || seatIndex.Value >= RoomState.Instance.SeatCount) return;
+        PlayerData seat = RoomState.Instance.GetSeat(seatIndex.Value);
+        if (seat.colorId != appliedColorId) {
+            appliedColorId = seat.colorId;
+            playerVisual.SetPlayerColor(KitchenGameMultiplayer.Instance.GetPlayerColor(seat.colorId));
+        }
+        nameTag.SetSeat(seat);
     }
 
     public bool IsWalking() {
-        return isWalking;
+        return IsOwner ? isWalking : isWalkingNetwork.Value;
     }
 
     private void HandleInteractions() {
@@ -123,11 +294,11 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
         }
     }
 
-    private void HandleMovement() {
-        Vector2 inputVector = GameInput.Instance.GetMovementVectorNormalized();
-
-        Vector3 moveDir = new Vector3(inputVector.x, 0f, inputVector.y);
-
+    /// <summary>
+    /// The course's movement, unchanged, so people and bots obey the same collisions.
+    /// Moves along <paramref name="moveDir"/> (length 0..1) and turns to face it.
+    /// </summary>
+    public void Move(Vector3 moveDir) {
         float moveDistance = moveSpeed * Time.deltaTime;
         float playerRadius = .6f;
         bool canMove = !Physics.BoxCast(transform.position, Vector3.one * playerRadius, moveDir, Quaternion.identity, moveDistance, collisionsLayerMask);
@@ -162,13 +333,26 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
             transform.position += moveDir * moveDistance;
         }
 
-        isWalking = moveDir != Vector3.zero;
+        isWalking = canMove && moveDir != Vector3.zero;
 
-        float rotateSpeed = 10f;
-        transform.forward = Vector3.Slerp(transform.forward, moveDir, Time.deltaTime * rotateSpeed);
+        if (moveDir != Vector3.zero) {
+            float rotateSpeed = 10f;
+            transform.forward = Vector3.Slerp(transform.forward, moveDir, Time.deltaTime * rotateSpeed);
+        }
+    }
+
+    /// <summary>Turns towards a point without moving (bots, before using a counter).</summary>
+    public void Face(Vector3 point) {
+        Vector3 dir = point - transform.position;
+        dir.y = 0f;
+        if (dir.sqrMagnitude > 0.0001f) {
+            transform.forward = Vector3.Slerp(transform.forward, dir.normalized, Time.deltaTime * 12f);
+        }
+        isWalking = false;
     }
 
     private void SetSelectedCounter(BaseCounter selectedCounter) {
+        if (this.selectedCounter == selectedCounter) return;
         this.selectedCounter = selectedCounter;
 
         OnSelectedCounterChanged?.Invoke(this, new OnSelectedCounterChangedEventArgs {
