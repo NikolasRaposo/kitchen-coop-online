@@ -27,6 +27,12 @@ public class GameOverUI : MonoBehaviour {
 
     private void KitchenGameManager_OnStateChanged(object sender, System.EventArgs e) {
         if (KitchenGameManager.Instance.IsGameOver()) {
+            // The match is over: a reload should open the menu, not rejoin a finished room.
+            KitchenGameLobby.ClearSession();
+            if (Unity.Netcode.NetworkManager.Singleton.IsServer && KitchenGameLobby.Instance != null) {
+                KitchenGameLobby.Instance.DeleteLobby();
+            }
+
             Show();
 
             recipesDeliveredText.text = DeliveryManager.Instance.GetSuccessfulRecipesAmount().ToString();

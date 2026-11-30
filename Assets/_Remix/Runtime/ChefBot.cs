@@ -40,6 +40,7 @@ public class ChefBot : MonoBehaviour {
     private float lastProgressTime;
     private Vector3 sidestep;
     private float sidestepUntil;
+    private int sidesteps;
 
     private bool active;
     private bool waitForStove;
@@ -103,6 +104,7 @@ public class ChefBot : MonoBehaviour {
         pathIndex = 0;
         lastProgressPosition = player.transform.position;
         lastProgressTime = Time.time;
+        sidesteps = 0;
     }
 
     private void ClearStep() {
@@ -116,7 +118,9 @@ public class ChefBot : MonoBehaviour {
         float toCounter = Flat(position - counterPosition).magnitude;
         bool atStand = Flat(position - standPoint).magnitude < 0.35f;
 
-        if (atStand || (toCounter < UseDistance && (path == null || pathIndex >= path.Count))) {
+        // Close enough to use it (the host allows up to InteractionRules.MaxReach): don't insist on
+        // the exact stand point, someone may be standing on it.
+        if (atStand || toCounter < UseDistance) {
             player.Face(counterPosition);
             if (waitForStove && myStove != null && myStove.GetState() == StoveCounter.State.Frying) {
                 // Waiting for our patty; the timeout restarts while it is still cooking.
@@ -160,6 +164,11 @@ public class ChefBot : MonoBehaviour {
             lastProgressPosition = position;
             lastProgressTime = Time.time;
         } else if (Time.time - lastProgressTime > 0.7f) {
+            if (++sidesteps >= 4) {
+                // Still blocked after a few side steps (a chef parked in a narrow gap): plan again.
+                GiveUp();
+                return;
+            }
             Vector3 forward = dir.sqrMagnitude > 0.0001f ? dir.normalized : player.transform.forward;
             sidestep = Quaternion.Euler(0f, Random.value < 0.5f ? 90f : -90f, 0f) * forward;
             sidestepUntil = Time.time + 0.35f;

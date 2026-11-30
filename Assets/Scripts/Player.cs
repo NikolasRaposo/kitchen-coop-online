@@ -59,6 +59,7 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
     private int appliedColorId = -1;
     private ChefBot bot;
     private ChefNameTag nameTag;
+    private bool loggedFirstMove;
 
     // Host-side checks on what the owning client claims.
     private MovementGuard movementGuard;
@@ -145,6 +146,7 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
     private void RefreshLocalInstance() {
         if (IsLocalHuman && LocalInstance != this) {
             LocalInstance = this;
+            loggedFirstMove = false;
             OnAnyPlayerSpawned?.Invoke(this, EventArgs.Empty);
             if (!IsServer && KitchenGameManager.Instance != null && !KitchenGameManager.Instance.IsWaitingToStart()) {
                 // We joined a match already under way: this was a reconnect.
@@ -178,6 +180,26 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
         if (selectedCounter != null) {
             InteractRpc(selectedCounter.NetworkObject, false);
         }
+    }
+
+
+    // ---------------------------------------------------------------- ownership handover
+
+    /// <summary>Host only, right after ChangeOwnership: sends the new owner the chef's real pose.</summary>
+    public void HandOverTo(ulong clientId) {
+        HandOverRpc(transform.position, transform.rotation, RpcTarget.Single(clientId, RpcTargetUse.Temp));
+    }
+
+    [Rpc(SendTo.SpecifiedInParams)]
+    private void HandOverRpc(Vector3 position, Quaternion rotation, RpcParams rpcParams = default) {
+        // Sent after the ownership change on the same reliable channel, so we are the authority now:
+        // moving the transform here is what the NetworkTransform sends to everybody next.
+        Vector3 before = transform.position;
+        transform.SetPositionAndRotation(position, rotation);
+        var networkTransform = GetComponent<Unity.Netcode.Components.NetworkTransform>();
+        Debug.Log(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "[Remix] Took the chef over: local copy was {0:0.00} m away from the host's. Owner {1}, transform authority {2}.",
+            Vector3.Distance(before, position), IsOwner, networkTransform != null && networkTransform.CanCommitToTransform));
     }
 
 
@@ -249,7 +271,12 @@ public class Player : NetworkBehaviour, IKitchenObjectParent {
 
         if (LocalInstance == this) {
             Vector2 inputVector = GameInput.Instance.GetMovementVectorNormalized();
+            Vector3 before = transform.position;
             Move(new Vector3(inputVector.x, 0f, inputVector.y));
+            if (!loggedFirstMove && inputVector != Vector2.zero) {
+                loggedFirstMove = true;
+                Debug.Log($"[Remix] Seat {seatIndex.Value}: local input moved the chef {(transform.position - before).magnitude:0.000} m this frame.");
+            }
             HandleInteractions();
             isWalkingNetwork.Value = isWalking;
         }

@@ -119,6 +119,9 @@ public class KitchenGameManager : NetworkBehaviour {
         foreach (Player player in Player.AllPlayers) {
             if (player.SeatIndex == seatIndex) {
                 player.NetworkObject.ChangeOwnership(clientId);
+                // The returning owner may hold a stale position (from its scene sync, before the bot
+                // moved the chef). Tell it where the chef really is, so the two views agree.
+                player.HandOverTo(clientId);
                 Debug.Log($"[Host] Seat {seatIndex} is back (client {clientId}); the bot hands the chef over.");
                 return;
             }

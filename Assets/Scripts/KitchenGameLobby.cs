@@ -29,6 +29,7 @@ public class KitchenGameLobby : MonoBehaviour {
 
     private const string KEY_RELAY_JOIN_CODE = "RelayJoinCode";
     private const string SESSION_LOBBY_ID = "kc.lobby";
+    private const string RoomClosedMessage = "Your last room has closed.";
 
 
     public static KitchenGameLobby Instance { get; private set; }
@@ -243,7 +244,7 @@ public class KitchenGameLobby : MonoBehaviour {
                 if (lobby.HostId == AuthenticationService.Instance.PlayerId) {
                     // We were the host. Host migration is out of scope: that room is over.
                     try { await LobbyService.Instance.DeleteLobbyAsync(lobby.Id); } catch (LobbyServiceException) { }
-                    throw new InvalidOperationException("You were hosting that room, and it closed when the page reloaded.");
+                    throw new InvalidOperationException(RoomClosedMessage);
                 }
                 return lobby;
             }, OnJoinFailed);
@@ -255,8 +256,10 @@ public class KitchenGameLobby : MonoBehaviour {
     private void Fail(EventHandler handler, Exception e) {
         Debug.LogWarning(e);
         LastError = OnlineServices.Describe(e);
-        if (IsRejoining && e is LobbyServiceException lobby && lobby.Reason == LobbyExceptionReason.LobbyNotFound) {
-            LastError = "That room has closed (the host left).";
+        // Rejoining a room whose host is gone fails in Lobby (room deleted) or in Relay (allocation gone).
+        if (IsRejoining && (e is RelayServiceException
+                            || (e is LobbyServiceException lobby && lobby.Reason == LobbyExceptionReason.LobbyNotFound))) {
+            LastError = RoomClosedMessage;
         }
         handler?.Invoke(this, EventArgs.Empty);
     }

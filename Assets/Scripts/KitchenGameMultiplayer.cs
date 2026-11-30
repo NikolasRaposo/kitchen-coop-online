@@ -70,7 +70,14 @@ public class KitchenGameMultiplayer : MonoBehaviour {
 
         DontDestroyOnLoad(gameObject);
 
-        playerName = PlayerPrefs.GetString(PLAYER_PREFS_PLAYER_NAME_MULTIPLAYER, "Chef" + UnityEngine.Random.Range(100, 1000));
+        // Remix: the default name is kept per tab, so a reload rejoins under the same name
+        // (PlayerPrefs is shared by every tab of the site in a browser).
+        string tabName = BrowserBridge.Get(BrowserBridge.Scoped("kc.name"));
+        if (string.IsNullOrEmpty(tabName)) {
+            tabName = "Chef" + UnityEngine.Random.Range(100, 1000);
+            BrowserBridge.Set(BrowserBridge.Scoped("kc.name"), tabName);
+        }
+        playerName = PlayerPrefs.GetString(PLAYER_PREFS_PLAYER_NAME_MULTIPLAYER, tabName);
         table = new SeatTable(playerColorList.Count);
         roomStatePrefab = Resources.Load<NetworkObject>("RoomState");
     }
