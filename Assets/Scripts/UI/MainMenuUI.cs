@@ -15,7 +15,7 @@ public class MainMenuUI : MonoBehaviour {
             Loader.Load(Loader.Scene.LobbyScene);
         });
         playSingleplayerButton.onClick.AddListener(() => {
-            // Remix: solo is you plus bots, on the same host code as an online match.
+            // Remix: solo runs the same host code (bots optional) as an online match.
             KitchenGameMultiplayer.playMultiplayer = false;
             KitchenGameLobby.ClearSession();
             Loader.Load(Loader.Scene.LobbyScene);

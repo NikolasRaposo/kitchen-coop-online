@@ -2,7 +2,7 @@ using System;
 using Unity.Netcode;
 
 /// <summary>
-/// A transport that connects nobody. Solo play (you plus bots) runs the same host code as an
+/// A transport that connects nobody. Solo play (alone or with bots) runs the same host code as an
 /// online match, but a browser cannot open a listening socket, so the host uses this instead of
 /// Unity Transport and needs no Unity Gaming Services at all.
 /// </summary>

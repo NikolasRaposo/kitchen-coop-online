@@ -42,8 +42,9 @@ public class CharacterSelectUI : MonoBehaviour {
             lobbyNameText.text = "Room: " + lobby.Name;
             lobbyCodeText.text = "Room code: " + lobby.LobbyCode;
         } else {
-            lobbyNameText.text = "";
-            lobbyCodeText.text = "";
+            // Solo: no room to share. Bots are optional (ADD BOT, and X removes one).
+            lobbyNameText.text = "Solo";
+            lobbyCodeText.text = "Add bots if you like, then press Ready";
             inviteButton.gameObject.SetActive(false);
         }
     }

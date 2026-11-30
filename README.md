@@ -20,8 +20,8 @@ and Relay, in Unity 2022.2. Everything after it is mine:
   Here a seat belongs to the player's Authentication id, not to the connection. A reload, or a
   dropped connection, rejoins the same room and gets the same chef back, still holding what it
   held.
-- **Bots that fill the table.** The host can add bot chefs to empty seats, and solo play is you
-  plus bots. When a person drops, a bot takes over their chef until they return. Bots walk with
+- **Bots that fill the table.** The host can add bot chefs to empty seats; solo play opens the
+  same chef select, where bots are optional (0 to 3). When a person drops, a bot takes over their chef until they return. Bots walk with
   the same movement code and collisions as people, and use counters through the same
   host-validated path. Each bot builds one order at a time: plate, cut, fry, assemble, deliver.
 - **Host authority.** In the course, pressing *Interact* ran the counter logic on the client, and
@@ -78,7 +78,7 @@ Two players in one browser (`Tools/side-by-side.html`, one iframe per player) ov
 | Create a room, join by code or by `?room=CODE` link | Works; both see each other in the chef select, colors sync |
 | Host adds a bot, everyone ready | Match starts with the bot as a third chef |
 | Client picks up an ingredient | Requested by the client, done by the host, visible on both sides |
-| Solo (you + 2 bots) | Bots plate, cut, fry and deliver; first delivery about 20 s into the match |
+| Solo with 2 bots | Bots plate, cut, fry and deliver; first delivery about 20 s into the match |
 | Guest closes the tab mid-match | Host marks the chef "(away, bot cooking)" and the bot takes it over; in one test the bot delivered an order meanwhile |
 | Guest reloads or reopens mid-match | Rejoins the same room and gets the same chef back, still holding what it held; the score includes what the bot delivered |
 | Guest moves after rejoining | Moves, and both screens agree on where the chef is (see "Handover" below) |
@@ -117,7 +117,7 @@ testing stopped).
 
 - Unity **6000.3.9f1**, with the Web Build Support module.
 - Online play needs the project linked to a Unity Cloud project with **Lobby** and **Relay**
-  (Edit > Project Settings > Services). *Singleplayer* (you plus bots) works offline.
+  (Edit > Project Settings > Services). *Singleplayer* (alone, or with 1 to 3 bots) works offline.
 - Open `Assets/Scenes/MainMenuScene.unity` and press Play.
 - Two players: build WebGL, serve `Builds/WebGL` from any static server, copy
   `Tools/side-by-side.html` next to `index.html` and open it.

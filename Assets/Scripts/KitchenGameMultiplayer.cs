@@ -31,8 +31,6 @@ public class KitchenGameMultiplayer : MonoBehaviour {
 
 
     public static bool playMultiplayer = true;
-    /// <summary>Bots added when playing solo.</summary>
-    public static int soloBotCount = 2;
 
 
     public event EventHandler OnTryingToJoinGame;
@@ -152,9 +150,9 @@ public class KitchenGameMultiplayer : MonoBehaviour {
         if (offline == null) offline = manager.gameObject.AddComponent<OfflineTransport>();
         manager.NetworkConfig.NetworkTransport = offline;
 
-        for (int i = 0; i < soloBotCount; i++) table.AddBot(BotNames[i % BotNames.Length]);
         StartHost();
-        StartMatch();
+        // Bots are optional: the chef select scene lets the player add 0 to 3 before starting.
+        Loader.LoadNetwork(Loader.Scene.CharacterSelectScene);
     }
 
     public void StartClient() {
